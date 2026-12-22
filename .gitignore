@@ -2,9 +2,16 @@
 build/
 dist/
 *.ipk
+*.apk
 *.o
 *.tmp
 *.log
+
+# Android Gradle local/build files
+android-installer/.gradle/
+android-installer/local.properties
+android-installer/app/build/
+android-installer/build/
 
 # OS / Editor files
 .DS_Store
