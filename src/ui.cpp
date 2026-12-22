@@ -488,6 +488,76 @@ void AppUI::pollRelayStatusAsync() {
     }).detach();
 }
 
+void AppUI::openUpdateModal() {
+    if (zone_ != FocusZone::UpdateModal) {
+        updateReturnZone_ = zone_;
+        zone_ = FocusZone::UpdateModal;
+    }
+    updateBtnIdx_ = 0;
+    triggerCheckUpdate(false);
+}
+
+void AppUI::triggerCheckUpdate(bool silent) {
+    {
+        std::lock_guard<std::mutex> lk(dataMu_);
+        if (updateChecking_ || updateApplying_) return;
+        updateChecking_ = true;
+        if (!silent) updateInfo_.errorText.clear();
+    }
+    std::thread([this, silent]() {
+        UpdateInfo info;
+        bool ok = api_.checkUpdate(info);
+        if (!alive_.load()) return;
+        std::lock_guard<std::mutex> lk(dataMu_);
+        updateChecking_ = false;
+        updateInfo_ = std::move(info);
+        if (ok && silent && updateInfo_.updateAvailable) {
+            updateToastPending_ = true;
+        }
+    }).detach();
+}
+
+void AppUI::triggerApplyUpdate() {
+    std::string url, ver;
+    {
+        std::lock_guard<std::mutex> lk(dataMu_);
+        if (updateApplying_ || !updateInfo_.updateAvailable || updateInfo_.ipkUrl.empty()) return;
+        url = updateInfo_.ipkUrl;
+        ver = updateInfo_.latestVersion;
+        updateApplying_ = true;
+        updateProg_ = UpdateProgress{};
+        updateProg_.state = "downloading";
+        updateProg_.message = "Iniciando descarga desde GitHub...";
+        updatePollTimer_ = 0.5f;
+    }
+    std::thread([this, url, ver]() {
+        bool ok = api_.startApplyUpdate(url, ver);
+        if (!alive_.load()) return;
+        if (!ok) {
+            std::lock_guard<std::mutex> lk(dataMu_);
+            updateApplying_ = false;
+            updateProg_.state = "error";
+            updateProg_.error = "No se pudo iniciar la actualización";
+        }
+    }).detach();
+}
+
+void AppUI::pollUpdateProgressAsync() {
+    if (updatePolling_.exchange(true)) return;
+    std::thread([this]() {
+        UpdateProgress p;
+        bool ok = api_.fetchUpdateProgress(p);
+        if (ok && alive_.load()) {
+            std::lock_guard<std::mutex> lk(dataMu_);
+            updateProg_ = std::move(p);
+            if (updateProg_.state == "error" || updateProg_.state == "success") {
+                updateApplying_ = false;
+            }
+        }
+        updatePolling_.store(false);
+    }).detach();
+}
+
 void AppUI::startInitialLoad() {
     loaderThread_ = std::thread([this]() {
         ApiStatus st;
@@ -1406,6 +1476,9 @@ void AppUI::handlePointerMove(int x, int y) {
             case HitKind::DetailBtn:
                 if (zone_ == FocusZone::Detail) detailBtnIdx_ = hb.a;
                 return;
+            case HitKind::UpdateBtn:
+                if (zone_ == FocusZone::UpdateModal) updateBtnIdx_ = hb.a;
+                return;
             case HitKind::PlayerControl:
                 if (zone_ == FocusZone::Player && !currentPlayIsLive_) {
                     playerControlsFocused_ = true;
@@ -1505,6 +1578,25 @@ void AppUI::handlePointerClick(int x, int y) {
                     toggleWatchlistItem(detailItem_);
                 } else {
                     zone_ = detailReturnZone_;
+                }
+                return;
+            case HitKind::UpdateOpen:
+                if (zone_ != FocusZone::Player) openUpdateModal();
+                return;
+            case HitKind::UpdateBtn:
+                if (zone_ == FocusZone::UpdateModal) {
+                    updateBtnIdx_ = hb.a;
+                    if (hb.a == 0) {
+                        bool avail = false;
+                        {
+                            std::lock_guard<std::mutex> lk(dataMu_);
+                            avail = updateInfo_.updateAvailable && !updateInfo_.ipkUrl.empty();
+                        }
+                        if (avail) triggerApplyUpdate();
+                        else triggerCheckUpdate(false);
+                    } else {
+                        zone_ = updateReturnZone_;
+                    }
                 }
                 return;
             case HitKind::PlayerControl:
@@ -1700,6 +1792,10 @@ void AppUI::handleKeyDown(SDL_Keycode sym, SDL_Scancode scancode) {
     }
 
     // Global color shortcuts outside Player / SearchKeyboard
+    if (isRed && zone_ != FocusZone::SearchKeyboard && zone_ != FocusZone::UpdateModal) {
+        openUpdateModal();
+        return;
+    }
     if (isYellow || sym == SDLK_s) {
         if (zone_ != FocusZone::SearchKeyboard && activeTab_ == TopTab::Movies) {
             cycleSort();
@@ -1714,6 +1810,32 @@ void AppUI::handleKeyDown(SDL_Keycode sym, SDL_Scancode scancode) {
             showToast("Recargando canales...", 2.0f);
         } else {
             requestLoadMore();
+        }
+        return;
+    }
+
+    // -----------------------------------------------------------------
+    // OTA GITHUB UPDATE MODAL
+    // -----------------------------------------------------------------
+    if (zone_ == FocusZone::UpdateModal) {
+        bool applying = false;
+        bool avail = false;
+        {
+            std::lock_guard<std::mutex> lk(dataMu_);
+            applying = updateApplying_;
+            avail = updateInfo_.updateAvailable && !updateInfo_.ipkUrl.empty();
+        }
+        if (isBack) {
+            if (!applying) zone_ = updateReturnZone_;
+        } else if (isLeft || isRight) {
+            updateBtnIdx_ = (updateBtnIdx_ == 0) ? 1 : 0;
+        } else if (isOk) {
+            if (updateBtnIdx_ == 0 && !applying) {
+                if (avail) triggerApplyUpdate();
+                else triggerCheckUpdate(false);
+            } else if (updateBtnIdx_ == 1 && !applying) {
+                zone_ = updateReturnZone_;
+            }
         }
         return;
     }
@@ -2228,6 +2350,36 @@ void AppUI::update(float dt) {
             autoLiveTriggered_ = true;
             ensureLiveLoaded();
         }
+        if (!updateAutoChecked_) {
+            updateAutoChecked_ = true;
+            triggerCheckUpdate(true);
+        }
+    }
+    {
+        bool showUpdToast = false;
+        std::string upVer;
+        bool needUpdPoll = false;
+        {
+            std::lock_guard<std::mutex> lk(dataMu_);
+            if (updateToastPending_) {
+                updateToastPending_ = false;
+                showUpdToast = true;
+                upVer = updateInfo_.latestVersion;
+            }
+            if (updateApplying_) {
+                updatePollTimer_ -= dt;
+                if (updatePollTimer_ <= 0.0f) {
+                    updatePollTimer_ = 0.8f;
+                    needUpdPoll = true;
+                }
+            }
+        }
+        if (showUpdToast) {
+            showToast("Nueva versión v" + upVer + " en GitHub — Pulsa ROJO para actualizar", 5.0f);
+        }
+        if (needUpdPoll) {
+            pollUpdateProgressAsync();
+        }
     }
     if (needLiveHomeRefresh) {
         if (activeTab_ == TopTab::Sports && liveCatsLoaded_) {
@@ -2322,6 +2474,7 @@ void AppUI::render(SDL_Renderer* r) {
     renderTopNav(r);
 
     if (zone_ == FocusZone::Detail) renderDetail(r);
+    if (zone_ == FocusZone::UpdateModal) renderUpdateModal(r);
     if (showDebugger_) renderDebugger(r);
     if (toastTimer_ > 0.0f && !toastMsg_.empty()) renderToast(r);
 }
@@ -2374,19 +2527,22 @@ void AppUI::renderTopNav(SDL_Renderer* r) {
         tx += tabWs[i] + 4;
     }
 
-    // RIGHT: Clock + Service dot + Alanna profile pill
+    // RIGHT: Clock + Service dot + Alanna profile / OTA Update pill
     bool conn = false;
+    bool hasUpd = false;
     {
         std::lock_guard<std::mutex> lk(dataMu_);
         conn = apiStatus_.connected && apiStatus_.sessionReady;
+        hasUpd = updateInfo_.updateAvailable;
     }
     int rx = 1920 - SAFE_X;
     int profW = 148;
     int profX = rx - profW;
-    fillGlassPanel(r, profX, NAV_Y + 4, profW, NAV_H - 8, 26, COL_GLASS_NAV, COL_GLASS_BDR);
-    fillRoundedRect(r, profX + 8, NAV_Y + 10, 40, 40, 20, COL_CYAN_MID);
-    fontBold_.drawText(r, "A", profX + 28, NAV_Y + 18, 20, COL_DARK_TEXT, 0, true);
-    fontBold_.drawText(r, "Alanna", profX + 58, NAV_Y + 18, 19, COL_TEXT);
+    fillGlassPanel(r, profX, NAV_Y + 4, profW, NAV_H - 8, 26, COL_GLASS_NAV, hasUpd ? COL_CYAN : COL_GLASS_BDR);
+    fillRoundedRect(r, profX + 8, NAV_Y + 10, 40, 40, 20, hasUpd ? COL_GOLD : COL_CYAN_MID);
+    fontBold_.drawText(r, hasUpd ? "↑" : "A", profX + 28, NAV_Y + 18, 20, COL_DARK_TEXT, 0, true);
+    fontBold_.drawText(r, hasUpd ? "Act." : "Alanna", profX + 58, NAV_Y + 18, 19, hasUpd ? COL_GOLD : COL_TEXT);
+    addHit(profX, NAV_Y + 4, profW, NAV_H - 8, HitKind::UpdateOpen);
 
     // Service / Wi-Fi indicator dot
     int dotX = profX - 30;
@@ -3009,6 +3165,82 @@ void AppUI::renderDetail(SDL_Renderer* r) {
         fontBold_.drawText(r, labels[i], bx + widths[i] / 2, by + 17, 19, fg, 0, true);
         addHit(bx, by, widths[i], 60, HitKind::DetailBtn, i);
         bx += widths[i] + 18;
+    }
+}
+
+void AppUI::renderUpdateModal(SDL_Renderer* r) {
+    fillRect(r, 0, 0, 1920, 1080, { 5, 8, 14, 224 });
+
+    int px = 410, py = 230, pw = 1100, ph = 600;
+    fillGlassPanel(r, px, py, pw, ph, 26, { 14, 20, 32, 248 }, COL_CYAN);
+
+    UpdateInfo info;
+    UpdateProgress prog;
+    bool checking = false;
+    bool applying = false;
+    {
+        std::lock_guard<std::mutex> lk(dataMu_);
+        info = updateInfo_;
+        prog = updateProg_;
+        checking = updateChecking_;
+        applying = updateApplying_;
+    }
+
+    fontBold_.drawText(r, "Actualización desde GitHub", px + 48, py + 42, 36, COL_TEXT);
+    fontReg_.drawText(r, "unlockerstore/alannaxuper-webos  ·  Botón ROJO", px + 48, py + 92, 19, COL_CYAN);
+    fillRect(r, px + 48, py + 132, pw - 96, 1, COL_DIVIDER);
+
+    std::string curVer = !info.currentVersion.empty() ? info.currentVersion : "2.0.0";
+    std::string latVer = !info.latestVersion.empty() ? info.latestVersion : (checking ? "Consultando..." : curVer);
+    std::string verLine = "Versión instalada: v" + curVer + "     ·     Última en GitHub: v" + latVer;
+    fontBold_.drawText(r, verLine, px + 48, py + 156, 22, COL_TEXT_SOFT);
+
+    if (applying || prog.state == "downloading" || prog.state == "installing" || prog.state == "success") {
+        std::string msg = !prog.message.empty() ? prog.message : "Actualizando...";
+        fontBold_.drawText(r, msg, px + 48, py + 224, 24, COL_CYAN, pw - 96);
+
+        int bx = px + 48, by = py + 280, bw = pw - 96, bh = 18;
+        fillRoundedRect(r, bx, by, bw, bh, 9, { 255, 255, 255, 36 });
+        int pct = std::max(5, std::min(100, prog.percent));
+        fillRoundedRect(r, bx, by, (bw * pct) / 100, bh, 9, COL_CYAN);
+
+        char pb[32];
+        snprintf(pb, sizeof(pb), "%d%%", prog.percent);
+        fontBold_.drawText(r, pb, px + pw - 48 - fontBold_.measureWidth(pb, 22), py + 314, 22, COL_TEXT);
+    } else if (!prog.error.empty()) {
+        fontBold_.drawText(r, "Error instalando actualización:", px + 48, py + 220, 24, COL_ERR);
+        fontReg_.drawWrapped(r, prog.error, px + 48, py + 264, 21, COL_TEXT, pw - 96, 32, 4);
+    } else if (checking) {
+        fontBold_.drawText(r, "Consultando última versión en GitHub...", px + 48, py + 240, 24, COL_TEXT_MUTED);
+    } else if (!info.errorText.empty()) {
+        fontBold_.drawText(r, "No se pudo consultar GitHub:", px + 48, py + 220, 24, COL_WARN);
+        fontReg_.drawWrapped(r, info.errorText, px + 48, py + 264, 21, COL_TEXT_MUTED, pw - 96, 32, 4);
+    } else if (info.updateAvailable) {
+        fontBold_.drawText(r, "¡Nueva versión disponible!", px + 48, py + 216, 26, COL_OK);
+        std::string notes = !info.changelog.empty() ? info.changelog : "Mejoras de rendimiento y estabilidad.";
+        fontReg_.drawWrapped(r, notes, px + 48, py + 264, 21, COL_TEXT, pw - 96, 32, 5);
+    } else {
+        fontBold_.drawText(r, "Ya tienes la última versión instalada.", px + 48, py + 224, 26, COL_OK);
+        if (!info.changelog.empty()) {
+            fontReg_.drawWrapped(r, info.changelog, px + 48, py + 272, 20, COL_TEXT_MUTED, pw - 96, 30, 4);
+        }
+    }
+
+    int by = py + ph - 98;
+    std::string lbl0 = info.updateAvailable ? ("Instalar v" + info.latestVersion) : "Buscar de nuevo";
+    const char* labels[2] = { lbl0.c_str(), "Cerrar" };
+    int widths[2] = { 290, 190 };
+    int bx = px + 48;
+    for (int i = 0; i < 2; ++i) {
+        bool foc = (updateBtnIdx_ == i);
+        SDL_Color bg = foc ? COL_WHITE : ((i == 0 && info.updateAvailable) ? COL_CYAN_SOFT : COL_GLASS_PILL);
+        SDL_Color fg = foc ? COL_DARK_TEXT : ((i == 0 && info.updateAvailable) ? COL_CYAN : COL_TEXT);
+        SDL_Color bdr = foc ? COL_CYAN : COL_GLASS_BDR;
+        fillGlassPanel(r, bx, by, widths[i], 58, 29, bg, bdr);
+        if (foc) drawRoundedBorder(r, bx - 3, by - 3, widths[i] + 6, 64, 32, 3, COL_CYAN);
+        fontBold_.drawText(r, labels[i], bx + widths[i] / 2, by + 16, 20, fg, 0, true);
+        addHit(bx, by, widths[i], 58, HitKind::UpdateBtn, i);
+        bx += widths[i] + 22;
     }
 }
 

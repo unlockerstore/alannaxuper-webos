@@ -752,6 +752,67 @@ bool ApiClient::detectCountry(std::string& outCountryName, std::string& outCount
     return false;
 }
 
+bool ApiClient::checkUpdate(UpdateInfo& outInfo) {
+    outInfo = UpdateInfo{};
+    std::string body;
+    if (!httpGet(baseUrl_ + "/checkUpdate", body, 15) || body.empty()) {
+        outInfo.errorText = "No se pudo conectar con GitHub";
+        return false;
+    }
+    try {
+        json j = json::parse(body);
+        if (!j.value("returnValue", false)) {
+            outInfo.errorText = jstr(j, "errorText");
+            if (outInfo.errorText.empty()) outInfo.errorText = "Error consultando actualización";
+            return false;
+        }
+        outInfo.updateAvailable = j.value("updateAvailable", false);
+        outInfo.currentVersion = jstr(j, "currentVersion");
+        outInfo.latestVersion = jstr(j, "latestVersion");
+        outInfo.ipkUrl = jstr(j, "ipkUrl");
+        outInfo.changelog = jstr(j, "changelog");
+        outInfo.releaseDate = jstr(j, "releaseDate");
+        AX_OK("checkUpdate OK: current=%s latest=%s avail=%d",
+              outInfo.currentVersion.c_str(), outInfo.latestVersion.c_str(),
+              outInfo.updateAvailable ? 1 : 0);
+        return true;
+    } catch (const std::exception& e) {
+        outInfo.errorText = "Respuesta JSON inválida";
+        AX_ERR("checkUpdate JSON error: %s", e.what());
+        return false;
+    }
+}
+
+bool ApiClient::startApplyUpdate(const std::string& ipkUrl, const std::string& targetVersion) {
+    if (ipkUrl.empty()) return false;
+    json q;
+    q["ipkUrl"] = ipkUrl;
+    q["targetVersion"] = targetVersion;
+    std::string url = baseUrl_ + "/applyUpdate?q=" + urlEncode(q.dump());
+    std::string body;
+    bool ok = httpGet(url, body, 10);
+    AX_LOG("startApplyUpdate (%s) -> ok=%d", targetVersion.c_str(), ok ? 1 : 0);
+    return ok;
+}
+
+bool ApiClient::fetchUpdateProgress(UpdateProgress& outProgress) {
+    outProgress = UpdateProgress{};
+    std::string body;
+    if (!httpGet(baseUrl_ + "/updateStatus", body, 3) || body.empty()) {
+        return false;
+    }
+    try {
+        json j = json::parse(body);
+        outProgress.state = jstr(j, "state");
+        outProgress.percent = j.value("percent", 0);
+        outProgress.message = jstr(j, "message");
+        outProgress.error = jstr(j, "error");
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 std::vector<CategoryDef> ApiClient::defaultCategories() {
     return {
         { "scifi",    "Ciencia ficción",      false, false, false },

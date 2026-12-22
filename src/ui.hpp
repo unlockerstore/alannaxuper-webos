@@ -35,6 +35,7 @@ enum class FocusZone {
     LiveCategories,
     LiveChannels,
     Detail,
+    UpdateModal,
     SearchKeyboard,
     SearchResults,
     Player
@@ -53,6 +54,8 @@ enum class HitKind {
     SearchKey,
     SearchCard,
     DetailBtn,
+    UpdateOpen,
+    UpdateBtn,
     PlayerControl,
     LiveDrawerItem
 };
@@ -115,6 +118,10 @@ private:
     void stopPlayback();
     void refreshServicePing();
     void pollRelayStatusAsync();
+    void openUpdateModal();
+    void triggerCheckUpdate(bool silent);
+    void triggerApplyUpdate();
+    void pollUpdateProgressAsync();
     void toggleWatchlistItem(const MovieItem& item);
     void activatePlayerControl(int idx);
     void activateSearchKey(int row, int col);
@@ -145,6 +152,7 @@ private:
     void renderLiveTv(SDL_Renderer* r);
     void renderSearch(SDL_Renderer* r);
     void renderDetail(SDL_Renderer* r);
+    void renderUpdateModal(SDL_Renderer* r);
     void renderPlayer(SDL_Renderer* r);
     void renderDebugger(SDL_Renderer* r);
     void renderToast(SDL_Renderer* r);
@@ -307,6 +315,18 @@ private:
     int detailBtnIdx_ = 0; // 0 = Fluido/Continuar, 1 = Normal/Inicio, 2 = + Mi Lista, 3 = Volver
     bool detailDirty_ = false;
     MovieItem pendingDetailItem_;
+
+    // OTA GitHub Update modal state
+    FocusZone updateReturnZone_ = FocusZone::HomeHero;
+    UpdateInfo updateInfo_;
+    UpdateProgress updateProg_;
+    bool updateChecking_ = false;
+    bool updateApplying_ = false;
+    bool updateAutoChecked_ = false;
+    bool updateToastPending_ = false;
+    int updateBtnIdx_ = 0; // 0 = Instalar/Buscar, 1 = Cerrar
+    float updatePollTimer_ = 0.0f;
+    std::atomic<bool> updatePolling_{false};
 
     // Toast
     std::string toastMsg_;

@@ -83,6 +83,23 @@ struct RelayStatus {
     int elapsedMs = 0;
 };
 
+struct UpdateInfo {
+    bool updateAvailable = false;
+    std::string currentVersion;
+    std::string latestVersion;
+    std::string ipkUrl;
+    std::string changelog;
+    std::string releaseDate;
+    std::string errorText;
+};
+
+struct UpdateProgress {
+    std::string state;   // idle, downloading, installing, success, error
+    int percent = 0;
+    std::string message;
+    std::string error;
+};
+
 struct ApiStatus {
     bool connected = false;
     bool sessionReady = false;
@@ -117,6 +134,9 @@ public:
     void abortMedia();
     bool fetchRelayStatus(RelayStatus& outStatus);
     bool detectCountry(std::string& outCountryName, std::string& outCountryCode);
+    bool checkUpdate(UpdateInfo& outInfo);
+    bool startApplyUpdate(const std::string& ipkUrl, const std::string& targetVersion);
+    bool fetchUpdateProgress(UpdateProgress& outProgress);
 
     // Static helpers
     static std::vector<CategoryDef> defaultCategories();
