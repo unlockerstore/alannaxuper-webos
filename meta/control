@@ -1,0 +1,7 @@
+Package: com.alannaxuper.tv
+Version: 2.0.0
+Section: misc
+Priority: optional
+Architecture: arm
+Maintainer: AlannaXuper
+Description: AlannaXuper Native C++17 streaming app with Live TV and GStreamer player for LG webOS 4

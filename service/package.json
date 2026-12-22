@@ -1,0 +1,7 @@
+{
+  "name": "com.alannaxuper.tv.service",
+  "version": "1.0.0",
+  "description": "AlannaXuper portal catalog and playback resolver",
+  "main": "index.js",
+  "private": true
+}

@@ -1,0 +1,6 @@
+{
+  "version": "2.0.0",
+  "releaseDate": "2026-12-21",
+  "ipkUrl": "https://github.com/unlockerstore/alannaxuper-webos/releases/download/v2.0.0/com.alannaxuper.tv_2.0.0_arm.ipk",
+  "changelog": "AlannaXuper 2.0.0 nativo C++17: interfaz Apple TV Dark Glass HD, reproductor hardware LG uMediaClient, TV en vivo con detección de país por IP (Colombia), historial persistente en Inicio y pestaña Historial, Mi Lista persistente, soporte Magic Remote y auto-reintento en relay."
+}

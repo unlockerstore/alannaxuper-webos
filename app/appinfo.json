@@ -1,0 +1,16 @@
+{
+  "id": "com.alannaxuper.tv",
+  "version": "2.0.0",
+  "vendor": "AlannaXuper",
+  "type": "native",
+  "main": "alannaxuper",
+  "title": "AlannaXuper",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#090C12",
+  "iconColor": "#00E5FF",
+  "resolution": "1920x1080",
+  "requiredMemory": 256,
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": false
+}
