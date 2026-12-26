@@ -152,31 +152,63 @@ public class WebOsInstaller {
         Session session = openWebOsSession(tvIp, keyBytes, passphrase);
         try {
             listener.onLog("Conexión SSH establecida (prisoner@" + tvIp + ").");
-            String remotePath = "/tmp/alannaxuper_install.ipk";
             long totalBytes = ipkFile.length();
+            String remotePath = null;
 
             ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
             sftp.connect(10000);
             try {
-                listener.onProgress(50, "Subiendo paquete a la TV...");
-                try (FileInputStream fis = new FileInputStream(ipkFile)) {
-                    sftp.put(fis, remotePath, new SftpProgressMonitor() {
-                        long transferred = 0;
-                        int lastPct = -1;
-                        @Override public void init(int op, String src, String dest, long max) {}
-                        @Override public boolean count(long count) {
-                            transferred += count;
-                            if (totalBytes > 0) {
-                                int pct = (int) ((transferred * 100) / totalBytes);
-                                if (pct != lastPct) {
-                                    lastPct = pct;
-                                    listener.onProgress(50 + (pct * 35) / 100, "Subiendo a la TV: " + pct + "%");
+                String pwd = "";
+                try { pwd = sftp.pwd(); } catch (Exception ignored) {}
+                listener.onLog("Directorio SFTP: " + (pwd.isEmpty() ? "(default)" : pwd));
+
+                // Try standard webOS writable paths in order (webOS 4..24)
+                String[] candidates = new String[] {
+                        "/media/developer/temp/alannaxuper_install.ipk",
+                        "temp/alannaxuper_install.ipk",
+                        "/tmp/alannaxuper_install.ipk",
+                        "alannaxuper_install.ipk"
+                };
+
+                Exception lastErr = null;
+                for (String cand : candidates) {
+                    try {
+                        listener.onProgress(50, "Subiendo paquete a la TV...");
+                        listener.onLog("Probando ruta: " + cand);
+                        try (FileInputStream fis = new FileInputStream(ipkFile)) {
+                            sftp.put(fis, cand, new SftpProgressMonitor() {
+                                long transferred = 0;
+                                int lastPct = -1;
+                                @Override public void init(int op, String src, String dest, long max) {}
+                                @Override public boolean count(long count) {
+                                    transferred += count;
+                                    if (totalBytes > 0) {
+                                        int pct = (int) ((transferred * 100) / totalBytes);
+                                        if (pct != lastPct) {
+                                            lastPct = pct;
+                                            listener.onProgress(50 + (pct * 35) / 100, "Subiendo a la TV: " + pct + "%");
+                                        }
+                                    }
+                                    return true;
                                 }
-                            }
-                            return true;
+                                @Override public void end() {}
+                            });
                         }
-                        @Override public void end() {}
-                    });
+                        if (cand.startsWith("/")) {
+                            remotePath = cand;
+                        } else if (!pwd.isEmpty()) {
+                            remotePath = (pwd.endsWith("/") ? pwd : (pwd + "/")) + cand;
+                        } else {
+                            remotePath = "/media/developer/" + cand;
+                        }
+                        break;
+                    } catch (Exception ex) {
+                        lastErr = ex;
+                        listener.onLog("Ruta " + cand + " rechazada: " + ex.getMessage());
+                    }
+                }
+                if (remotePath == null) {
+                    throw (lastErr != null) ? lastErr : new Exception("No se pudo subir el archivo por SFTP");
                 }
             } finally {
                 sftp.disconnect();
